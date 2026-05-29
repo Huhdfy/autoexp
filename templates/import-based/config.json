@@ -1,0 +1,16 @@
+{
+  "task_name": "sklearn_classifier_optimization",
+  "candidate_file": "candidate.py",
+  "candidate_files": ["candidate.py", "src/model.py"],
+  "evaluator_file": "evaluator.py",
+  "timeout_seconds": 120,
+  "max_memory_mb": 4096,
+  "metrics": [
+    {
+      "name": "accuracy",
+      "direction": "maximize",
+      "weight": 1.0,
+      "improvement_threshold": 1e-4
+    }
+  ]
+}

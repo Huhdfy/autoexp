@@ -1,0 +1,22 @@
+{
+  "task_name": "autoexp_demo_optimization",
+  "candidate_file": "candidate.py",
+  "candidate_files": ["candidate.py"],
+  "evaluator_file": "evaluator.py",
+  "timeout_seconds": 60,
+  "max_memory_mb": 2048,
+  "metrics": [
+    {
+      "name": "accuracy",
+      "direction": "maximize",
+      "weight": 0.7,
+      "improvement_threshold": 1e-6
+    },
+    {
+      "name": "mse",
+      "direction": "minimize",
+      "weight": 0.3,
+      "improvement_threshold": 1e-6
+    }
+  ]
+}

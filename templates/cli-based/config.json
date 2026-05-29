@@ -1,0 +1,22 @@
+{
+  "task_name": "node_api_benchmark_optimization",
+  "candidate_file": "candidate.py",
+  "candidate_files": ["candidate.py", "src/server.js"],
+  "evaluator_file": "evaluator.py",
+  "timeout_seconds": 60,
+  "max_memory_mb": 2048,
+  "metrics": [
+    {
+      "name": "requests_per_sec",
+      "direction": "maximize",
+      "weight": 0.6,
+      "improvement_threshold": 10
+    },
+    {
+      "name": "p99_latency_ms",
+      "direction": "minimize",
+      "weight": 0.4,
+      "improvement_threshold": 1.0
+    }
+  ]
+}

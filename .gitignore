@@ -1,0 +1,14 @@
+# Auto-generated experiment files
+results.tsv
+state.json
+metrics.json
+metrics_*.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Temporary
+tmp_*/
+*tmp*
