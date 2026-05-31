@@ -1,7 +1,7 @@
 {
   "task_name": "node_api_benchmark_optimization",
   "candidate_file": "candidate.py",
-  "candidate_files": ["candidate.py", "src/server.js"],
+  "candidate_files": ["candidate.py", "src/server.js", "src/config.js"],
   "evaluator_file": "evaluator.py",
   "timeout_seconds": 60,
   "max_memory_mb": 2048,

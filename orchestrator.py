@@ -42,6 +42,17 @@ RESET = "\033[0m"
 _child_process = None
 
 
+def _find_git_root(start_dir):
+    current = os.path.abspath(start_dir)
+    while True:
+        if os.path.isdir(os.path.join(current, ".git")):
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
 def _cleanup_handler(signum, frame):
     global _child_process
     if _child_process is not None:
@@ -64,45 +75,49 @@ def log_markdown(title, content, color=BLUE):
     print(f"{color}{BOLD}{'='*50}{RESET}\n")
 
 
-def get_git_commit():
+def get_git_commit(cwd=None):
     try:
         commit = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
-            stderr=subprocess.DEVNULL
+            stderr=subprocess.DEVNULL,
+            cwd=cwd
         ).decode().strip()
         return commit
     except Exception:
         return "no-git"
 
 
-def get_git_diff(file_paths):
+def get_git_diff(file_paths, cwd=None):
     try:
         diff = subprocess.check_output(
             ["git", "diff", "HEAD", "--"] + list(file_paths),
-            stderr=subprocess.DEVNULL
+            stderr=subprocess.DEVNULL,
+            cwd=cwd
         ).decode().strip()
         return diff
     except Exception:
         return ""
 
 
-def get_git_changes(file_paths):
+def get_git_changes(file_paths, cwd=None):
     try:
         output = subprocess.check_output(
             ["git", "status", "--porcelain", "--"] + list(file_paths),
-            stderr=subprocess.DEVNULL
+            stderr=subprocess.DEVNULL,
+            cwd=cwd
         ).decode().strip()
         return output
     except Exception:
         return ""
 
 
-def git_safe_checkout(file_paths):
+def git_safe_checkout(file_paths, cwd=None):
     try:
         subprocess.check_call(
             ["git", "checkout", "--"] + list(file_paths),
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE
+            stderr=subprocess.PIPE,
+            cwd=cwd
         )
         return True, ""
     except subprocess.CalledProcessError as e:
@@ -114,12 +129,13 @@ def git_safe_checkout(file_paths):
         return False, str(e)
 
 
-def git_safe_add(file_paths):
+def git_safe_add(file_paths, cwd=None):
     try:
         subprocess.check_call(
             ["git", "add", "--"] + list(file_paths),
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE
+            stderr=subprocess.PIPE,
+            cwd=cwd
         )
         return True, ""
     except subprocess.CalledProcessError as e:
@@ -129,6 +145,13 @@ def git_safe_add(file_paths):
         return False, "git 命令未找到，请确认 Git 已安装且在 PATH 中"
     except Exception as e:
         return False, str(e)
+
+
+def _restore_file_snapshots(snapshots):
+    for fp, data in snapshots.items():
+        os.makedirs(os.path.dirname(fp), exist_ok=True)
+        with open(fp, "wb") as fh:
+            fh.write(data)
 
 
 def load_config():
@@ -265,10 +288,23 @@ def run_evaluator(evaluator_script, timeout, max_memory_mb, output_path):
     while _child_process.poll() is None:
         elapsed = time.time() - start_time
         if elapsed > timeout:
-            _child_process.kill()
-            stdout, stderr = _child_process.communicate()
+            try:
+                stdout, stderr = _child_process.communicate(timeout=2)
+            except Exception:
+                _child_process.kill()
+                stdout, stderr = _child_process.communicate()
             _child_process = None
-            return "TIMEOUT", f"运行超时（{timeout}s 限制）", elapsed, stderr
+            partial_hint = ""
+            if stdout and stdout.strip():
+                partial_hint = (
+                    f"\n\n[部分输出] 进程在超时前已输出以下内容:\n"
+                    f"{'-' * 40}\n{stdout.strip()[-2000:]}\n{'-' * 40}\n"
+                )
+            return "TIMEOUT", (
+                f"运行超时（{timeout}s 限制）\n"
+                f"[建议] 在 evaluator 中使用更小的测试数据子集，或调高 config.json 中的 timeout_seconds"
+                f"{partial_hint}"
+            ), elapsed, stderr
 
         if has_psutil and max_memory_mb:
             try:
@@ -420,6 +456,10 @@ def main():
     max_memory_mb = config.get("max_memory_mb")
 
     base_dir = os.path.dirname(os.path.abspath(__file__))
+    _git_root = _find_git_root(base_dir)
+    if _git_root is None:
+        print(f"{YELLOW}[WARN] 未找到 .git 目录，Git 版本管理功能不可用 — "
+              f"请确保 autoexp/ 位于一个 Git 仓库内{RESET}")
     editable_files = resolve_editable_files(config, base_dir)
     results_tsv_path = os.path.join(base_dir, "results.tsv")
     state_path = os.path.join(base_dir, "state.json")
@@ -431,7 +471,7 @@ def main():
     if state and state.get("total_runs", 0) > 0:
         print(generate_context_packet(state, metrics_config))
 
-    changes = get_git_changes(editable_files)
+    changes = get_git_changes(editable_files, cwd=_git_root)
     if not changes:
         file_list = ", ".join(os.path.basename(f) for f in editable_files)
         log_markdown(
@@ -457,20 +497,37 @@ def main():
         print(f"尚未检测到历史记录，本次运行将作为初始基线建立。")
     print("-" * 60)
 
+    max_rounds = state.get("max_rounds")
+    if max_rounds:
+        current_r = state["total_runs"] + 1
+        remaining = max_rounds - state["total_runs"]
+        budget_line = f"{BLUE}{BOLD}实验预算: 第 {current_r} / {max_rounds} 轮{RESET} (剩余 {remaining})"
+        if remaining <= 5:
+            budget_line += f" {RED}⚠ 预算即将耗尽{RESET}"
+        print(budget_line)
+
     unique_id = uuid.uuid4().hex[:8]
     metrics_output = os.path.join(base_dir, f"metrics_{unique_id}.json")
+
+    _file_snapshots = {}
+    for _fp in editable_files:
+        if os.path.exists(_fp):
+            with open(_fp, "rb") as _fh:
+                _file_snapshots[_fp] = _fh.read()
 
     status, status_desc, elapsed, proc_stdout = run_evaluator(
         evaluator_file, timeout, max_memory_mb, metrics_output
     )
 
-    commit_hash = get_git_commit()
+    commit_hash = get_git_commit(cwd=_git_root)
 
     if status != "SUCCESS":
-        ok, err = git_safe_checkout(editable_files)
+        ok, err = git_safe_checkout(editable_files, cwd=_git_root)
         if not ok:
             print(f"{RED}[CRITICAL] Git 回滚失败！请手动执行: git checkout -- {editable_files_display}{RESET}")
             print(f"{RED}错误: {err}{RESET}")
+            _restore_file_snapshots(_file_snapshots)
+            print(f"{YELLOW}[FALLBACK] 已从内存快照恢复文件{RESET}")
 
         err_report = f"{status_desc}\n\n[子进程 stderr]:\n{proc_stdout}"
         log_experiment(results_tsv_path, commit_hash, score_data=None, status=status,
@@ -496,14 +553,21 @@ def main():
         }
         state = update_state(state, run_record)
         save_state(state, state_path)
-        print(generate_reflection_prompt(status))
+        print(generate_reflection_prompt(status, state=state))
+
+        if state.get("max_rounds") and state["total_runs"] >= state["max_rounds"]:
+            print(f"\n{RED}{BOLD}════════ 实验预算已耗尽 ════════{RESET}")
+            print(f"{RED}已完成 {state['max_rounds']} 轮实验，请运行 python analyzer.py 查看最终报告{RESET}")
+            print(f"{RED}{BOLD}════════════════════════════════{RESET}\n")
 
         sys.exit(1)
 
     if not os.path.exists(metrics_output):
-        ok, err = git_safe_checkout(editable_files)
+        ok, err = git_safe_checkout(editable_files, cwd=_git_root)
         if not ok:
             print(f"{RED}[CRITICAL] Git 回滚失败！请手动执行: git checkout -- {editable_files_display}{RESET}")
+            _restore_file_snapshots(_file_snapshots)
+            print(f"{YELLOW}[FALLBACK] 已从内存快照恢复文件{RESET}")
 
         err_msg = "评估器运行成功但未能生成 metrics 输出文件，疑似写盘被拦截或逻辑被篡改！"
         log_experiment(results_tsv_path, commit_hash, score_data=None, status="CRASH",
@@ -527,7 +591,12 @@ def main():
         }
         state = update_state(state, run_record)
         save_state(state, state_path)
-        print(generate_reflection_prompt("CRASH"))
+        print(generate_reflection_prompt("CRASH", state=state))
+
+        if state.get("max_rounds") and state["total_runs"] >= state["max_rounds"]:
+            print(f"\n{RED}{BOLD}════════ 实验预算已耗尽 ════════{RESET}")
+            print(f"{RED}已完成 {state['max_rounds']} 轮实验，请运行 python analyzer.py 查看最终报告{RESET}")
+            print(f"{RED}{BOLD}════════════════════════════════{RESET}\n")
 
         sys.exit(1)
 
@@ -537,9 +606,11 @@ def main():
         current_metrics = metrics_data["metrics"]
         hp_snapshot = metrics_data.get("hyperparams_snapshot", {})
     except Exception as e:
-        ok, err = git_safe_checkout(editable_files)
+        ok, err = git_safe_checkout(editable_files, cwd=_git_root)
         if not ok:
             print(f"{RED}[CRITICAL] Git 回滚失败！请手动执行: git checkout -- {editable_files_display}{RESET}")
+            _restore_file_snapshots(_file_snapshots)
+            print(f"{YELLOW}[FALLBACK] 已从内存快照恢复文件{RESET}")
 
         err_msg = f"解析 metrics 输出文件失败: {e}"
         log_experiment(results_tsv_path, commit_hash, score_data=None, status="CRASH",
@@ -562,14 +633,27 @@ def main():
         }
         state = update_state(state, run_record)
         save_state(state, state_path)
-        print(generate_reflection_prompt("CRASH"))
+        print(generate_reflection_prompt("CRASH", state=state))
+
+        if state.get("max_rounds") and state["total_runs"] >= state["max_rounds"]:
+            print(f"\n{RED}{BOLD}════════ 实验预算已耗尽 ════════{RESET}")
+            print(f"{RED}已完成 {state['max_rounds']} 轮实验，请运行 python analyzer.py 查看最终报告{RESET}")
+            print(f"{RED}{BOLD}════════════════════════════════{RESET}\n")
 
         sys.exit(1)
     finally:
         try:
-            os.remove(metrics_output)
+            if os.path.exists(metrics_output):
+                _archive_dir = os.path.join(base_dir, "metrics_history")
+                os.makedirs(_archive_dir, exist_ok=True)
+                _ts = time.strftime("%Y%m%d_%H%M%S")
+                _arch_path = os.path.join(_archive_dir, f"{_ts}_{unique_id}.json")
+                os.rename(metrics_output, _arch_path)
         except Exception:
-            pass
+            try:
+                os.remove(metrics_output)
+            except Exception:
+                pass
 
     if baseline_dict is None:
         is_improved = True
@@ -597,7 +681,7 @@ def main():
         improvement_desc = f"加权综合变动: {composite:+.6f}"
 
     if is_improved:
-        ok, err = git_safe_add(editable_files)
+        ok, err = git_safe_add(editable_files, cwd=_git_root)
         if not ok:
             print(f"{RED}[CRITICAL] Git add 失败！请手动执行: git add {editable_files_display}{RESET}")
             print(f"{RED}错误: {err}{RESET}")
@@ -617,9 +701,14 @@ def main():
             f"{BOLD}[超参快照]:{RESET}\n"
             f"  {json.dumps(hp_snapshot, indent=2, ensure_ascii=False)}\n\n"
             f"[ACTION] [智能体必读指令]:\n"
-            f"当前代码已自动加入 Git 暂存。请您立刻使用 Git 提交工具执行以下命令：\n"
-            f"  {YELLOW}git commit -m \"描述您刚才的改进假设与参数 (例如: 调大 x 至 3.14)\"{RESET}\n"
-            f"然后开始设计下一轮全新修改！",
+            f"当前代码已自动加入 Git 暂存。请使用以下格式提交：\n\n"
+            f"  {YELLOW}git commit -m \"<一句话总结>\" -m \"\n"
+            f"  - What: [具体改了什么代码]\n"
+            f"  - Why: [为什么这个改动应该提升 {' vs '.join(m['name'] for m in metrics_config)}]\n"
+            f"  - Expected: [预期指标变化]\n"
+            f"  \"{RESET}\n\n"
+            f"[吞吐] 每轮评估超时上限 {timeout}s，建议保持 ~{max(1, 3600//timeout)} 次实验/小时的节奏。\n"
+            f"然后开始设计下一轮修改。",
             color=GREEN
         )
 
@@ -635,18 +724,32 @@ def main():
         }
         state = update_state(state, run_record)
         save_state(state, state_path)
-        print(generate_reflection_prompt("SUCCESS",
+        print(generate_reflection_prompt("SUCCESS", state=state,
               is_new_baseline=(baseline_dict is None)))
     else:
-        ok, err = git_safe_checkout(editable_files)
+        ok, err = git_safe_checkout(editable_files, cwd=_git_root)
         if not ok:
             print(f"{RED}[CRITICAL] Git 回滚失败！请手动执行: git checkout -- {editable_files_display}{RESET}")
             print(f"{RED}错误: {err}{RESET}")
+            _restore_file_snapshots(_file_snapshots)
+            print(f"{YELLOW}[FALLBACK] 已从内存快照恢复文件{RESET}")
 
         log_experiment(results_tsv_path, commit_hash, score_data=current_metrics, status="REGRESSION",
                        error_msg="指标变差，自动舍弃", hyperparams=hp_snapshot, elapsed_time=elapsed)
 
         metrics_table = format_metrics_table(per_metric)
+
+        if state.get("best"):
+            _rs = (state["total_runs"] + 1) - state["best"]["round"]
+        else:
+            _rs = 0
+
+        if _rs <= 2:
+            _tip = "换个方向微调超参或小改逻辑"
+        elif _rs <= 7:
+            _tip = f"⚠ 已{_rs}轮无提升。不要继续调参——尝试重写 compute_prediction 的核心算法！"
+        else:
+            _tip = f"🔴 已{_rs}轮停滞。禁止微调！必须引入新的算法范式或改变问题建模方式！"
 
         log_markdown(
             "[REGRESSION] AUTOEXP RUN: REGRESSION | CODE REVERTED",
@@ -654,7 +757,7 @@ def main():
             f"变动说明: {BOLD}{improvement_desc}{RESET}\n\n"
             f"{BOLD}[指标对比表]:{RESET}\n{metrics_table}\n\n"
             f"[SHIELD] 调度器已自动回滚 {editable_files_display} 代码以保护最佳基线。\n"
-            f"[TIPS] 建议: 您的假设可能不成立，请换个思路进行修改（如调整超参数或逻辑），然后再次运行本测试。",
+            f"[TIPS] {_tip}",
         )
 
         current_round = state.get("total_runs", 0) + 1
@@ -669,8 +772,12 @@ def main():
         }
         state = update_state(state, run_record)
         save_state(state, state_path)
-        print(generate_reflection_prompt("REGRESSION"))
+        print(generate_reflection_prompt("REGRESSION", state=state))
 
+    if state.get("max_rounds") and state["total_runs"] >= state["max_rounds"]:
+        print(f"\n{RED}{BOLD}════════ 实验预算已耗尽 ════════{RESET}")
+        print(f"{RED}已完成 {state['max_rounds']} 轮实验，请运行 python analyzer.py 查看最终报告{RESET}")
+        print(f"{RED}{BOLD}════════════════════════════════{RESET}\n")
 
 if __name__ == "__main__":
     main()

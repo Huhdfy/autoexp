@@ -107,6 +107,7 @@ def load_state(state_path):
         state.setdefault("agent_notes", [])
         state.setdefault("convergence", None)
         state.setdefault("last", None)
+        state.setdefault("max_rounds", 100)
         return state
     except Exception:
         return None
@@ -129,6 +130,7 @@ def empty_state():
         "agent_notes": [],
         "convergence": None,
         "last": None,
+        "max_rounds": 100,
     }
 
 
@@ -225,16 +227,19 @@ def rebuild_state(runs, metrics_config):
                 if vtype == "numeric":
                     state["param_space"][key] = {
                         "type": "numeric",
+                        "_count": 1,
                         "min": float(value),
                         "max": float(value),
                     }
                 else:
                     state["param_space"][key] = {
                         "type": "categorical",
+                        "_count": 1,
                         "values": [str(value)],
                     }
             else:
                 entry = state["param_space"][key]
+                entry["_count"] = entry.get("_count", 0) + 1
                 if entry["type"] == "numeric" and isinstance(value, (int, float)) and not isinstance(value, bool):
                     entry["min"] = min(entry["min"], float(value))
                     entry["max"] = max(entry["max"], float(value))
@@ -315,16 +320,19 @@ def update_state(state, run_record):
                 if vtype == "numeric":
                     state["param_space"][key] = {
                         "type": "numeric",
+                        "_count": 1,
                         "min": float(value),
                         "max": float(value),
                     }
                 else:
                     state["param_space"][key] = {
                         "type": "categorical",
+                        "_count": 1,
                         "values": [str(value)],
                     }
             else:
                 entry = state["param_space"][key]
+                entry["_count"] = entry.get("_count", 0) + 1
                 if entry["type"] == "numeric" and isinstance(value, (int, float)) and not isinstance(value, bool):
                     entry["min"] = min(entry["min"], float(value))
                     entry["max"] = max(entry["max"], float(value))
@@ -440,6 +448,8 @@ def generate_context_packet(state, metrics_config):
         param_lines = []
         shown = 0
         for key, info in sorted(param_space.items()):
+            if info.get("_count", 2) < 2:
+                continue
             if shown >= 6:
                 param_lines.append("  ... (+{} more)".format(len(param_space) - 6))
                 break
@@ -482,7 +492,11 @@ def generate_context_packet(state, metrics_config):
     return "\n".join(lines)
 
 
-def generate_reflection_prompt(status, is_new_baseline=False):
+def generate_reflection_prompt(status, state=None, is_new_baseline=False):
+    conv = (state or {}).get("convergence", {})
+    rounds_stale = conv.get("rounds_since_last_improvement", 0)
+    phase = conv.get("phase", "exploration")
+
     if is_new_baseline:
         return (
             "\n\033[93m\033[1m════════ 实验反思 ════════\033[0m\n"
@@ -491,14 +505,20 @@ def generate_reflection_prompt(status, is_new_baseline=False):
         )
 
     if status == "SUCCESS":
+        if phase == "stagnation" and rounds_stale >= 8:
+            decision_hint = "(a) 跳出当前停滞方向 (b) 尝试全新算法范式 (c) 消融确认后再换方向"
+        elif phase == "exploitation" and rounds_stale >= 3:
+            decision_hint = "(a) 继续深入 (b) 消融确认因果 (c) 考虑跳转到算法重构层级"
+        else:
+            decision_hint = "(a) 继续深入 (b) 消融确认 (c) 新方向"
         return (
             "\n\033[92m\033[1m════════ 实验反思 ════════\033[0m\n"
             "[本轮结果: \033[92mIMPROVED\033[0m]\n\n"
             "请思考以下问题并指导下一步修改:\n\n"
             "  1. [归因] 改善是否符合预期？哪个具体改动导致提升？\n"
             "  2. [外推] 改善幅度超出预期？有额外效应被触发吗？\n"
-            "  3. [决策] (a) 继续深入  (b) 消融确认  (c) 新方向\n"
-            "\033[92m\033[1m══════════════════════════\033[0m\n"
+            "  3. [决策] {}\n"
+            "\033[92m\033[1m══════════════════════════\033[0m\n".format(decision_hint)
         )
 
     if status in ("CRASH", "TIMEOUT", "OOM"):
@@ -512,12 +532,19 @@ def generate_reflection_prompt(status, is_new_baseline=False):
             "\033[91m\033[1m══════════════════════════\033[0m\n".format(status)
         )
 
+    if phase == "stagnation" and rounds_stale >= 8:
+        status_line = "REGRESSION (\033[91m已{}轮停滞\033[0m)".format(rounds_stale)
+    elif phase == "exploitation" and rounds_stale >= 3:
+        status_line = "REGRESSION (\033[93m已{}轮无提升\033[0m)".format(rounds_stale)
+    else:
+        status_line = "REGRESSION"
+
     return (
         "\n\033[93m\033[1m════════ 实验反思 ════════\033[0m\n"
-        "[本轮结果: \033[93mREGRESSION\033[0m]\n\n"
+        "[本轮结果: \033[93m{}\033[0m]\n\n"
         "请思考:\n\n"
         "  1. [归因] 为什么这个方向不奏效（原理层面）？\n"
         "  2. [排除] 这次失败排除了什么搜索空间？\n"
         "  3. [转向] 下一步选择哪个不同的假设？\n"
-        "\033[93m\033[1m══════════════════════════\033[0m\n"
+        "\033[93m\033[1m══════════════════════════\033[0m\n".format(status_line)
     )

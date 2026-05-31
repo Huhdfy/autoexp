@@ -3,7 +3,7 @@
   "candidate_file": "candidate.py",
   "candidate_files": ["candidate.py"],
   "evaluator_file": "evaluator.py",
-  "timeout_seconds": 60,
+  "timeout_seconds": 600,
   "max_memory_mb": 2048,
   "metrics": [
     {

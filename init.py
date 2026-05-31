@@ -214,7 +214,8 @@ def deploy_from_dir(autoexp_dir, target_dir, source_dir):
         shutil.copy2(src, dst)
 
     state = {
-        "_version": 1, "total_runs": 0, "status_counts": {},
+        "_version": 1, "total_runs": 0, "max_rounds": 100,
+        "status_counts": {},
         "best": None, "initial_baseline": None,
         "param_space": {}, "excluded": [], "agent_notes": [],
         "convergence": None, "last": None,

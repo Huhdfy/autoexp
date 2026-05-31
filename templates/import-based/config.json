@@ -1,7 +1,7 @@
 {
   "task_name": "sklearn_classifier_optimization",
   "candidate_file": "candidate.py",
-  "candidate_files": ["candidate.py", "src/model.py"],
+  "candidate_files": ["candidate.py", "src/model.py", "src/losses.py"],
   "evaluator_file": "evaluator.py",
   "timeout_seconds": 120,
   "max_memory_mb": 4096,

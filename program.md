@@ -74,7 +74,9 @@ Pattern B (cli-based): `compute_prediction` returns None. HYPERPARAMS are writte
 
 ### `autoexp_config/evaluator.py`
 
-Immutable. Same structure every time:
+Immutable. Same structure every time.
+
+注：AI 不可修改此文件。但 evaluator 可以从项目导入模块做只读使用（数据加载、指标计算等），只要导入的文件不在 candidate_files 列表中。
 
 ```python
 import os, sys, json, argparse
@@ -197,10 +199,78 @@ Ready. The experiment AI can now:
 
   python autoexp/orchestrator.py   # run after each change
   python autoexp/analyzer.py       # review experiment history
+  cat autoexp/agent_prompt.md      # creativity reference
 
-Edit candidate.py to propose improvements.
+Read Phase 6 for the full exploration strategy.
+Edit candidate.py (or files in candidate_files) to propose improvements.
 Orchestrator automatically reverts regressions and stages improvements.
 ```
+```
+
+---
+
+## Phase 6 — Exploration Strategy (持续生效)
+
+Phase 5 之后的实验探索阶段，本文档持续指导 AI 智能体的行为。
+
+### 实验循环
+
+```
+LOOP FOREVER:
+
+  1. [上下⽂] 阅读 orchestrator.py 输出的"实验态势"块（含最佳成绩、已探索空间、排除方向）
+  2. [假设] 提出一个可验证的假设（参考下方创新层次确定改动级别）
+  3. [改动] 修改 candidate.py（或 candidate_files 中的文件）
+  4. [评估] python orchestrator.py
+  5. [反思] 阅读 orchestrator 的反思提示，根据结果决策
+  6. [提交] SUCCESS → 按规范 git commit；其他 → 换方向继续
+```
+
+### 运行纪律
+
+- 每轮实验输出后**立即**进入下一轮，不要停下来讨论方案、等待人工确认或输出中途汇报
+- 以下理由**不构成停止条件**：分数进入平台期、暂时找不到更好方向、已经超过之前最高分
+- 禁止主动向用户请求反馈、确认或下一步方向
+- 唯一的停止条件：`state.json` 中 `total_runs >= max_rounds`（预算耗尽）或用户手动干预
+
+### 实验预算
+
+- 预算定义在 `state.json` 的 `max_rounds` 字段（默认 100 轮）
+- orchestrator 每轮启动时打印 `第 X / Y 轮` 进度条
+- 剩余 ≤5 轮时标注 ⚠ 预算即将耗尽
+- 预算耗尽后打印停止信号，运行 `python autoexp/analyzer.py` 查看完整实验报告
+- 若需调整预算：编辑 `state.json` 中 `max_rounds` 的值
+
+### 简化阶段
+
+每当 orchestrator 输出 SUCCESS 后：
+
+1. 先按规范 git commit
+2. **进入简化阶段**：审视 candidate.py 及 candidate_files 中的所有文件
+3. 删除对本轮提升无贡献的代码（冗余分支、无效状态、过度参数化、未使用的辅助逻辑）
+4. 再次运行 `python orchestrator.py`，验证简化前后指标不掉分
+5. 重复步骤 3-4，直到代码不能再压缩
+6. 然后继续下一轮实验
+
+只增长不压缩的代码库最终会变成不可维护的屎山——简化阶段是防止熵增的关键。
+
+### 模型/权重持久化
+
+如果 `compute_prediction` 返回了训练后的模型对象（如 PyTorch/sklearn 模型）：
+
+- orchestrator 和 evaluator **不会**自动保存模型权重到磁盘
+- 需要在 evaluator.py 或 candidate.py 中显式调用 `torch.save()` / `joblib.dump()` / `pickle.dump()`
+- 推荐做法：在 evaluator 的 `main()` 中，拿到 predictions 之后保存模型：
+  ```python
+  if "model" in predictions:
+      import torch
+      torch.save(predictions["model"].state_dict(), "best_model.pth")
+  ```
+- 或者在 candidate.py 的 `compute_prediction()` 内部自行保存
+
+### Phase 0-5 检查点
+
+如果在探索过程中发现任何 Phase 0-5 的问题（如 candidate.py 接口不匹配、evaluator 不收敛），及时告知用户。
 
 ---
 
@@ -239,6 +309,25 @@ config: rps maximize + p99_latency minimize.
 Pattern: B. candidate: HYPERPARAMS(scope, strategy).
 evaluator: subprocess.run(["pytest", "--cov=src", "--cov-report=json"]), parse coverage.
 config: coverage maximize wt=1.0.
+```
+
+### Large project (multi-file exploration)
+```
+Pattern: C (混合型). candidate.py 只做路由入口，真正的创新在 candidate_files 中的项目文件里。
+
+candidate.py:
+  from src.model import build_model, HYPERPARAMS as MODEL_HP
+  HYPERPARAMS = {**MODEL_HP, "lr": 0.001}
+  def compute_prediction(features):
+      model = build_model(features, HYPERPARAMS)
+      return model(features)
+
+config.json:
+  candidate_files: ["candidate.py", "src/model.py", "src/losses.py", "src/data.py"]
+
+AI 可以在 src/model.py 中重构模型、在 src/losses.py 中新增损失函数、
+在 src/data.py 中改造预处理管线。orchestrator 对所有 listed 文件统一
+做 git diff 检测、git checkout 回滚、git add 暂存。
 ```
 
 ---
